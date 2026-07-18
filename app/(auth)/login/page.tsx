@@ -26,10 +26,34 @@ export default function LoginPage() {
 
     try {
       if (activeTab === "signin") {
-        const { error, data } = await supabaseClient.auth.signInWithPassword({
+        let { error, data } = await supabaseClient.auth.signInWithPassword({
           email,
           password,
         });
+
+        // Intercept unconfirmed email error and auto-confirm on demand
+        if (error && (
+          error.message?.toLowerCase().includes("confirm") || 
+          error.message?.toLowerCase().includes("verify")
+        )) {
+          try {
+            const confirmRes = await fetch("/api/auth/confirm", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ email }),
+            });
+            if (confirmRes.ok) {
+              const retry = await supabaseClient.auth.signInWithPassword({
+                email,
+                password,
+              });
+              error = retry.error;
+              data = retry.data;
+            }
+          } catch (confirmErr) {
+            console.error("Auto-confirmation failed:", confirmErr);
+          }
+        }
 
         if (error) {
           throw error;
@@ -43,29 +67,35 @@ export default function LoginPage() {
           }, 1500);
         }
       } else {
-        const { error, data } = await supabaseClient.auth.signUp({
-          email,
-          password,
-          options: {
-            emailRedirectTo: `${window.location.origin}/admin`,
+        const res = await fetch("/api/auth/register", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
           },
+          body: JSON.stringify({ email, password }),
         });
 
-        if (error) {
-          throw error;
+        const resData = await res.json();
+        if (!res.ok) {
+          throw new Error(resData.error || "Failed to create user");
         }
 
-        // Check if user is auto-confirmed or needs verification
-        if (data?.user && data.session) {
+        // Log the newly registered user in immediately
+        const { error: signInError, data: signInData } = await supabaseClient.auth.signInWithPassword({
+          email,
+          password,
+        });
+
+        if (signInError) {
+          throw signInError;
+        }
+
+        if (signInData?.session) {
           setSuccessMsg("Account created and signed in! Redirecting...");
           setTimeout(() => {
             router.push("/admin");
             router.refresh();
           }, 1500);
-        } else {
-          setSuccessMsg("Registration successful! Check your email for a confirmation link.");
-          setEmail("");
-          setPassword("");
         }
       }
     } catch (err: any) {
